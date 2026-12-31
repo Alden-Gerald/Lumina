@@ -1,0 +1,134 @@
+.workspace {
+    background: #151a20;
+    color: #eef1f5;
+    font-size: 14px;
+}
+.masthead {
+    background: #191f27;
+    border-bottom: 1px solid #303945;
+    padding: 12px 23px;
+}
+.wordmark {
+    font-size: 24px;
+    font-weight: 800;
+    letter-spacing: -1px;
+    color: #bcebbf;
+}
+.navigation button {
+    min-width: 75px;
+}
+.navigation button:checked {
+    background: #33453d;
+    color: #d4f5d2;
+}
+.eyebrow, .muted {
+    color: #aab6c4;
+}
+.eyebrow {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 1.4px;
+}
+.title {
+    font-size: 30px;
+    font-weight: 800;
+    letter-spacing: -0.8px;
+}
+.subtitle {
+    font-size: 18px;
+    font-weight: 700;
+}
+.sidebar {
+    background: #191f27;
+    border-right: 1px solid #303945;
+    padding: 16px;
+}
+.content {
+    padding: 24px 30px;
+}
+.surface {
+    background: #202833;
+    border: 1px solid #344253;
+    border-radius: 12px;
+    padding: 14px;
+}
+.user-bubble {
+    background: #293c37;
+    border-radius: 12px;
+    padding: 8px 12px;
+}
+button {
+    background: #283342;
+    color: #eef1f5;
+    border: 1px solid #3a495b;
+    border-radius: 7px;
+    box-shadow: none;
+    padding: 5px 11px;
+}
+button:hover {
+    background: #354556;
+}
+button:disabled {
+    color: #8391a3;
+    background: #232b36;
+}
+button:checked {
+    background: #33453d;
+    border-color: #4d6a59;
+    color: #d4f5d2;
+}
+button.source {
+    background: transparent;
+    border-color: transparent;
+    color: #a3d8f1;
+    padding: 2px 6px;
+}
+button.source:hover {
+    background: #303d4c;
+}
+button.primary {
+    background: #bcebbf;
+    color: #17271c;
+    border-color: #bcebbf;
+    font-weight: 700;
+}
+button.primary:hover {
+    background: #d0f4d1;
+}
+button.primary:disabled {
+    background: #303f37;
+    border-color: #45584b;
+    color: #a3b0a5;
+}
+.history button {
+    border-color: transparent;
+    background: transparent;
+}
+.history button:checked, .history button:hover {
+    background: #303d4c;
+}
+entry, textview, textview text, spinbutton {
+    background: #151d26;
+    color: #eef1f5;
+    caret-color: #eef1f5;
+}
+entry {
+    border-color: #3a495b;
+    padding: 5px 8px;
+}
+textview text selection, entry selection {
+    background: #496658;
+    color: #ffffff;
+}
+.transcript textview, .transcript textview text {
+    background: transparent;
+}
+.status, .notice {
+    padding: 9px 23px;
+    color: #aab6c4;
+    background: #191f27;
+    border-top: 1px solid #303945;
+}
+.status.error, .error {
+    color: #ffc1b3;
+}

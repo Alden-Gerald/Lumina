@@ -1,162 +1,68 @@
-# Lumina
+# local AI Agent
 
-Lumina is a private, local-first workspace for chatting, studying, and completing
-bounded coding tasks with models running on your own machine. It combines a calm
-web interface with guarded file edits, isolated command execution, visible checks,
-and explicit control over when a verified patch reaches your project.
-
-![Lumina chat workspace showing local model controls and file attachments](docs/assets/lumina-code-workspace.png)
-
-## What it does
-
-| Workspace | Highlights |
-| --- | --- |
-| **Chat** | Local conversations, structured answers, optional web search, source activity, and branching. |
-| **Code** | Task planning, precise file edits, isolated checks, model review, diff inspection, and guarded apply. |
-| **Files** | PDF, Office, text, spreadsheet, and image attachments with bounded local extraction. |
-| **Control** | Theme selection, model choice, queues, history, retention controls, backups, and recovery tools. |
-
-Lumina keeps inference and project work local by default. Web search is optional;
-when enabled, only the planned search query and bounded public-page requests leave
-the machine. The interface identifies search, file-reading, model, and validation
-activity instead of presenting hidden work as certainty.
-
-## Safety model
-
-Coding tasks run in disposable Git workspaces. The model receives a constrained
-tool set and cannot directly apply changes to the source checkout. File edits use
-hash-checked replacements, commands run offline against read-only source, and the
-exact revision must pass validation before a local commit can be produced.
-
-Applying a result is a separate guarded step:
-
-1. Lumina verifies that the source files still match the task's starting state.
-2. It creates a backup of affected files.
-3. It copies only the checked result into the project.
-
-This is defense in depth, not a promise that model output is correct. Supply a
-behavior check for important work and review visual changes before applying them.
-See [the architecture](docs/architecture.md) for the complete flow.
-
-## Requirements
-
-- Python 3.11+
-- Git
-- Ollama-compatible local inference on `127.0.0.1:11435`
-- Bubblewrap for the offline command sandbox
-- A Vulkan-capable GPU setup matching the profiles in
-  [`local_coder/settings.py`](local_coder/settings.py)
-
-The checked-in profiles are tuned for the project's current Linux workstation
-and model inventory. Treat them as a reference configuration when adapting Lumina
-to different hardware.
+local AI Agent is a native Rust desktop app for local Qwen chat and code review on Fedora. It reads selected code and publishes draft findings to an open GitHub pull request when you click **Publish findings**. You can send the published review link to your coding agent or request fixes through a configured GitHub integration.
 
 ## Run from source
 
-Replace `REPOSITORY_URL` with this repository's HTTPS clone URL.
+Install a current Rust toolchain with Cargo, GTK 4 development libraries, and Git. Install the GitHub CLI for pull request reviews.
 
 ```bash
-git clone REPOSITORY_URL Lumina
-cd Lumina
-python -m venv .venv
-.venv/bin/pip install -e .
-.venv/bin/local-coder doctor
-.venv/bin/local-coder serve
+sudo dnf install gcc pkgconf-pkg-config gtk4-devel git gh
+cargo run --locked
 ```
 
-Open [http://127.0.0.1:8787](http://127.0.0.1:8787). Keep the dashboard and model
-services on loopback unless you have configured the repository's authenticated
-LAN gateway and firewall rules for your own network.
+local AI Agent defaults to your local llama.cpp server at `http://127.0.0.1:11434/v1`, model `qwen4-35b-a3b`, with a 32,768 token context. **Settings → Local Qwen** lets you change the URL, model and token limits. **Test connection** checks the server's chat token endpoint. Use a loopback IP address and a llama.cpp build that supports `/v1/chat/completions/input_tokens`.
 
-## Use the CLI
-
-Start one bounded task with a concrete outcome and, when possible, an independent
-check:
+To install the app and its desktop launcher for your Linux user, run the following from the repository root. The installer uses Python 3 to locate Cargo's output and write the launcher. To install a supplied executable, pass its path as the script’s only argument.
 
 ```bash
-local-coder run "Add a compact battery indicator" \
-  --source /absolute/path/to/project \
-  --profile roadmap \
-  --acceptance "Show charging state without changing the bar layout" \
-  --check "node --test tests/battery-indicator.test.js"
+bash packaging/install-local.sh
 ```
 
-Inspect and control saved runs:
+## Web search
+
+Chat can search the web through a local [SearXNG](https://docs.searxng.org/) instance, which runs as a rootless Podman container and listens only on `127.0.0.1:8080`. The installer writes a systemd user service that starts at login and creates a random secret. It keeps an existing `settings.yml`.
 
 ```bash
-local-coder list
-local-coder show RUN_ID
-local-coder diff RUN_ID
-local-coder cancel RUN_ID
-local-coder apply RUN_ID
+sudo dnf install podman
+bash packaging/install-searxng.sh
 ```
 
-Large changes should be split into several observable tasks. Commands run without
-network access, so install dependencies before starting a task and direct build
-artifacts to `/tmp` when a tool expects to write beside read-only source.
+Turn on **Web search** next to a chat message to search for that message, or type a shorter query beside the button. The setting applies to one message. The reply cites numbered sources, listed as links below it. **Settings → Web search** lets you change the URL and test the service.
 
-## Models and resource limits
+Only the search query leaves this PC: SearXNG passes it to public search engines. Attached files, earlier messages and reviews are not part of it. Qwen reads the titles and snippets of up to six results, not the full pages.
 
-Lumina includes profiles for a 7B roadmap builder, a 14B builder, a 30B MoE coding
-model, and an optional read-only helper. Chat, document reading, image reading,
-and coding share a bounded local inference budget and are scheduled to avoid
-unsafe overlap.
+To remove the service, run `systemctl --user stop local-ai-agent-searxng`, delete `~/.config/containers/systemd/local-ai-agent-searxng.container` and `~/.config/local-ai-agent`, then run `systemctl --user daemon-reload`.
 
-The controller limits actions, elapsed time, changed files, changed lines, output
-tokens, and recovery attempts. Unavailable helpers are skipped; a failed check or
-conflicting source state stops the task with its work preserved.
+## Chat and review
 
-## Attachments and privacy
+- **Chat** streams Qwen’s responses and saves conversations on this PC. Attach a UTF-8 text file with **Attach text**. Use **Check tokens** to see the current message and history budget. Press Ctrl+Enter to send and use **Stop** to cancel a reply.
+- **Review** can load an open GitHub PR by URL or read the staged and unstaged tracked changes against HEAD in a local repository. Choose which patches to include. Attach local text files for a local review or enter repository-relative paths to add files from the PR’s head commit. Use a saved review prompt from Settings.
+- **Findings** shows severity, file, line, evidence and impact. Edit or remove findings and click **Publish findings** to post one PR conversation comment. The comment records the reviewed commits and lists changes outside the review. Click **Copy link** to hand it off manually. Saved reviews can be reopened from the scope panel. **Discuss in chat** starts a local conversation from a review’s findings.
+- **Request fixes** uses the default coding agent configured in **Settings → Coding agents**. It dispatches a request through GitHub using the selected provider profile. See [GitHub setup](docs/github.md).
 
-Lumina can read selectable-text PDFs, DOCX, XLS/XLSX, PPTX, CSV, plain text,
-Markdown, JSON, logs, and still PNG/JPEG/WebP images. Parsing is bounded by file
-size, page/row limits, time, and memory. Documents with scanned text need OCR
-before upload, and embedded macros or programs are never executed.
+local AI Agent stores new history and settings in `${XDG_DATA_HOME:-~/.local/share}/lumina-desktop`. The Python app’s data is available separately in `~/.local/share/local-coder`. The Rust version starts with an empty history. Existing inference and web services can be managed independently.
 
-Conversations, task records, attachments, backups, and model data live outside
-the repository under `~/.local/share/local-coder`. Settings provides history,
-archive, retention, backup, preference-memory, and credential controls. Imported
-documents, ratings, memories, and datasets do **not** update model weights.
+## Maintain local AI Agent in VS Code
 
-## Integrations
+Open the repository folder in VS Code and install the recommended rust-analyzer extension. Start the app with `cargo run --locked` from the integrated terminal.
 
-Two MCP interfaces are available:
+| Path | Responsibility |
+| --- | --- |
+| `src/main.rs` | GTK application entry point |
+| `src/ui/` | GTK screens, Markdown rendering, and application state |
+| `src/model.rs` | llama.cpp token counting and streaming |
+| `src/search.rs` | SearXNG queries and search results for the prompt |
+| `src/review.rs` | Diff selection, structured findings and report formatting |
+| `src/github.rs` | Git, GitHub CLI, comment publishing and fix requests |
+| `src/store.rs` | Local history and settings |
 
-- `local-coder mcp` exposes low-level tools inside one disposable snapshot.
-- `local-coder handoff-mcp` accepts a complete bounded coding task and runs it
-  asynchronously through the normal planning, checking, and review gates.
-
-The optional OpenClaw Wayland integration is available in
-[`integrations/openclaw-wayland`](integrations/openclaw-wayland).
-
-## Development
-
-Run the test suite from an environment with the project dependencies installed:
+Before opening a PR, run the following from the repository root.
 
 ```bash
-.venv/bin/python -m unittest discover -s tests -v
+cargo fmt --all -- --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
 ```
 
-Hardware qualification is separate from unit tests:
-
-```bash
-.venv/bin/python scripts/qualify-model.py --profile power
-```
-
-Useful references:
-
-- [Architecture](docs/architecture.md)
-
-## Project layout
-
-```text
-local_coder/                   controller, sandbox, chat, storage, and web UI
-local_coder/web/               browser interface and vendored front-end assets
-integrations/openclaw-wayland/ optional desktop-control integration
-scripts/                       setup, qualification, certificate, and GPU helpers
-services/                      example user-service units
-tests/                         unit and integration coverage
-```
-
-Lumina is evolving around one principle: local AI should remain inspectable,
-bounded, and under the user's control.
+`cargo test --locked live_ -- --ignored` also checks the running Qwen and SearXNG services.

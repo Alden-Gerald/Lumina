@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=local AI Agent
+Comment=Chat locally and review code with Qwen
+Exec=local-ai-agent
+Icon=io.github.AldenGerald.Lumina
+Terminal=false
+Categories=Development;
+StartupNotify=true

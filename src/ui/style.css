@@ -72,6 +72,20 @@ button:disabled {
     color: #8391a3;
     background: #232b36;
 }
+button:checked {
+    background: #33453d;
+    border-color: #4d6a59;
+    color: #d4f5d2;
+}
+button.source {
+    background: transparent;
+    border-color: transparent;
+    color: #a3d8f1;
+    padding: 2px 6px;
+}
+button.source:hover {
+    background: #303d4c;
+}
 button.primary {
     background: #bcebbf;
     color: #17271c;

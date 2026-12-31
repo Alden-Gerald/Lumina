@@ -19,6 +19,21 @@ To install the app and its desktop launcher for your Linux user, run the followi
 bash packaging/install-local.sh
 ```
 
+## Web search
+
+Chat can search the web through a local [SearXNG](https://docs.searxng.org/) instance, which runs as a rootless Podman container and listens only on `127.0.0.1:8080`. The installer writes a systemd user service that starts at login and creates a random secret. It keeps an existing `settings.yml`.
+
+```bash
+sudo dnf install podman
+bash packaging/install-searxng.sh
+```
+
+Turn on **Web search** next to a chat message to search for that message, or type a shorter query beside the button. The setting applies to one message. The reply cites numbered sources, listed as links below it. **Settings → Web search** lets you change the URL and test the service.
+
+Only the search query leaves this PC: SearXNG passes it to public search engines. Attached files, earlier messages and reviews are not part of it. Qwen reads the titles and snippets of up to six results, not the full pages.
+
+To remove the service, run `systemctl --user stop local-ai-agent-searxng`, delete `~/.config/containers/systemd/local-ai-agent-searxng.container` and `~/.config/local-ai-agent`, then run `systemctl --user daemon-reload`.
+
 ## Chat and review
 
 - **Chat** streams Qwen’s responses and saves conversations on this PC. Attach a UTF-8 text file with **Attach text**. Use **Check tokens** to see the current message and history budget. Press Ctrl+Enter to send and use **Stop** to cancel a reply.
@@ -37,6 +52,7 @@ Open the repository folder in VS Code and install the recommended rust-analyzer 
 | `src/main.rs` | GTK application entry point |
 | `src/ui/` | GTK screens, Markdown rendering, and application state |
 | `src/model.rs` | llama.cpp token counting and streaming |
+| `src/search.rs` | SearXNG queries and search results for the prompt |
 | `src/review.rs` | Diff selection, structured findings and report formatting |
 | `src/github.rs` | Git, GitHub CLI, comment publishing and fix requests |
 | `src/store.rs` | Local history and settings |
@@ -48,3 +64,5 @@ cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
+
+`cargo test --locked live_ -- --ignored` also checks the running Qwen and SearXNG services.

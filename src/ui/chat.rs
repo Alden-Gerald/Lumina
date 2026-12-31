@@ -3,17 +3,18 @@ use std::{
     rc::Rc,
 };
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use gtk::{glib, prelude::*};
 use tokio::sync::watch;
 
 use crate::{
     model::{self, Completion, Message},
     review::Attachment,
+    search::{self, SearchSource},
     store::{self, Conversation, Turn},
 };
 
-use super::{App, button, choose, clipboard, column, label, markdown, row, scroll, text_of};
+use super::{App, button, choose, clipboard, column, entry, label, markdown, row, scroll, text_of};
 
 struct Chat {
     app: Rc<App>,
@@ -29,11 +30,14 @@ struct Chat {
     send: gtk::Button,
     count: gtk::Button,
     attach: gtk::Button,
+    web: gtk::ToggleButton,
+    query: gtk::Entry,
     stop: gtk::Button,
     start: gtk::Button,
 }
 
 enum StreamEvent {
+    Sources(Vec<SearchSource>),
     Count(u32, u32, u32),
     Text(String),
     Finished(Result<Completion>),
@@ -94,6 +98,17 @@ pub fn page(app: &Rc<App>) -> (gtk::Box, impl Fn(String) -> bool + use<>) {
     message.set_max_content_height(160);
     composer.append(&message);
 
+    let search_row = row(8);
+    let web = gtk::ToggleButton::with_label("Web search");
+    web.set_tooltip_text(Some(
+        "Search the web through local SearXNG for the next message",
+    ));
+    let query = entry("Search query · leave empty to use your message");
+    query.set_visible(false);
+    search_row.append(&web);
+    search_row.append(&query);
+    composer.append(&search_row);
+
     let controls = row(8);
     let attach = button("Attach text", "secondary");
     let count = button("Check tokens", "secondary");
@@ -132,6 +147,8 @@ pub fn page(app: &Rc<App>) -> (gtk::Box, impl Fn(String) -> bool + use<>) {
         send,
         count,
         attach,
+        web,
+        query,
         stop,
         start,
     });
@@ -160,7 +177,17 @@ pub fn page(app: &Rc<App>) -> (gtk::Box, impl Fn(String) -> bool + use<>) {
         let chat = chat.clone();
         move |_| chat.pick_attachment()
     });
+    chat.web.connect_toggled({
+        let query = chat.query.clone();
+        move |web| query.set_visible(web.is_active())
+    });
+    chat.query.connect_activate({
+        let chat = chat.clone();
+        move |_| chat.send()
+    });
+    // Capture on the composer, so Ctrl+Enter also works from the search query.
     let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     keys.connect_key_pressed({
         let chat = chat.clone();
         move |_, key, _, modifiers| {
@@ -176,7 +203,7 @@ pub fn page(app: &Rc<App>) -> (gtk::Box, impl Fn(String) -> bool + use<>) {
     });
     chat.input
         .set_tooltip_text(Some("Message Qwen · Ctrl+Enter to send"));
-    chat.input.add_controller(keys);
+    composer.add_controller(keys);
     chat.render();
     chat.render_history();
     (root, move |draft| {
@@ -201,6 +228,7 @@ impl Chat {
         self.input.buffer().set_text("");
         self.caption.set_text("Message Qwen");
         self.attach.set_label("Attach text");
+        self.reset_search();
         self.render();
         self.render_history();
         self.input.grab_focus();
@@ -262,6 +290,29 @@ impl Chat {
         Ok((message, messages))
     }
 
+    /// The text to send to SearXNG, or `None` when web search is off.
+    ///
+    /// Only typed text is used, so attached files never reach a search engine.
+    fn web_query(&self) -> Result<Option<String>> {
+        if !self.web.is_active() {
+            return Ok(None);
+        }
+        let typed = self.query.text();
+        let query = if typed.trim().is_empty() {
+            search::search_query(&text_of(&self.input))
+        } else {
+            search::search_query(&typed)
+        };
+        query
+            .context("Enter a short query in the web search field")
+            .map(Some)
+    }
+
+    fn reset_search(&self) {
+        self.query.set_text("");
+        self.web.set_active(false);
+    }
+
     fn check_tokens(self: &Rc<Self>) {
         let result = self
             .draft()
@@ -296,10 +347,14 @@ impl Chat {
         if self.running.get() {
             return;
         }
-        let (message, messages, local_model) = match self
-            .draft()
-            .and_then(|(message, messages)| Ok((message, messages, self.app.model()?)))
-        {
+        let prepared = self.draft().and_then(|(message, messages)| {
+            let web = match self.web_query()? {
+                Some(query) => Some((self.app.search()?, query)),
+                None => None,
+            };
+            Ok((message, messages, self.app.model()?, web))
+        });
+        let (message, mut messages, local_model, web) = match prepared {
             Ok(value) => value,
             Err(error) => {
                 self.app.error(&error);
@@ -312,10 +367,29 @@ impl Chat {
         let (cancel, mut stopped) = watch::channel(false);
         self.cancel.replace(Some(cancel));
         self.set_running(true);
-        self.app.message("Checking context before sending…");
+        self.app.message(if web.is_some() {
+            "Searching the web…"
+        } else {
+            "Checking context before sending…"
+        });
+        let question = Turn {
+            message,
+            note: web
+                .as_ref()
+                .map(|(_, query)| format!("Web search: {query}")),
+            sources: Vec::new(),
+        };
         let (events, receiver) = async_channel::unbounded();
         self.app.runtime.spawn(async move {
             let result = async {
+                if let Some((search, query)) = web {
+                    let sources = tokio::select! {
+                        _ = model::stopped(&mut stopped) => return Ok(Completion::Stopped),
+                        sources = search.query(&query) => sources?,
+                    };
+                    search::with_sources(&mut messages, &sources)?;
+                    let _ = events.try_send(StreamEvent::Sources(sources));
+                }
                 let count = tokio::select! {
                     _ = model::stopped(&mut stopped) => return Ok(Completion::Stopped),
                     count = local_model.token_count(&messages) => count?,
@@ -339,8 +413,13 @@ impl Chat {
         glib::spawn_future_local(async move {
             let mut answer = String::new();
             let mut reply = None::<gtk::TextView>;
+            let mut sources = Vec::new();
             while let Ok(event) = receiver.recv().await {
                 match event {
+                    StreamEvent::Sources(found) => {
+                        chat.app.message("Checking context before sending…");
+                        sources = found;
+                    }
                     StreamEvent::Count(input, output, context) => {
                         chat.show_count(input, output, context);
                         if u64::from(input) + u64::from(output) <= u64::from(context) {
@@ -350,13 +429,11 @@ impl Chat {
                     StreamEvent::Text(text) => {
                         let view = reply.get_or_insert_with(|| {
                             chat.clear_transcript_if_empty();
-                            chat.append_turn(&Turn {
-                                message: message.clone(),
-                                note: None,
-                            });
+                            chat.append_turn(&question);
                             chat.append_turn(&Turn {
                                 message: Message::new("assistant", ""),
                                 note: None,
+                                sources: Vec::new(),
                             })
                         });
                         let buffer = view.buffer();
@@ -365,24 +442,34 @@ impl Chat {
                         chat.scroll_to_latest();
                     }
                     StreamEvent::Finished(result) => {
-                        chat.finish(message, answer, result);
+                        chat.finish(question, answer, sources, result);
                         return;
                     }
                 }
             }
             chat.finish(
-                message,
+                question,
                 answer,
+                sources,
                 Err(anyhow::anyhow!("The model worker closed unexpectedly")),
             );
         });
     }
 
-    fn finish(self: &Rc<Self>, message: Message, answer: String, result: Result<Completion>) {
+    fn finish(
+        self: &Rc<Self>,
+        question: Turn,
+        answer: String,
+        sources: Vec<SearchSource>,
+        result: Result<Completion>,
+    ) {
         self.cancel.replace(None);
         self.app.model_busy.set(false);
         self.set_running(false);
         let note = match &result {
+            Ok(Completion::Complete) if question.note.is_some() && sources.is_empty() => {
+                Some("Web search found no results".to_owned())
+            }
             Ok(Completion::Complete) => None,
             Ok(Completion::Stopped) => Some("Stopped".to_owned()),
             Ok(Completion::Limited) => Some("Reply reached its output limit".to_owned()),
@@ -404,13 +491,11 @@ impl Chat {
                 };
             }
             updated.turns.extend([
-                Turn {
-                    message,
-                    note: None,
-                },
+                question,
                 Turn {
                     message: Message::new("assistant", answer),
                     note: note.clone(),
+                    sources,
                 },
             ]);
             let snapshot = updated.clone();
@@ -422,6 +507,7 @@ impl Chat {
             self.input.buffer().set_text("");
             self.attachment.replace(None);
             self.attach.set_label("Attach text");
+            self.reset_search();
             self.render();
             self.render_history();
             if let Err(error) = saved {
@@ -431,7 +517,7 @@ impl Chat {
         }
 
         match result {
-            Ok(Completion::Complete) if note.is_none() && self.input.buffer().char_count() > 0 => {
+            Ok(Completion::Complete) if !has_reply => {
                 self.app.message("Qwen returned an empty reply.");
             }
             Ok(_) => self.app.message(note.as_deref().unwrap_or("Reply saved")),
@@ -445,6 +531,8 @@ impl Chat {
         for button in [&self.send, &self.count, &self.attach, &self.start] {
             button.set_sensitive(!busy);
         }
+        self.web.set_sensitive(!busy);
+        self.query.set_sensitive(!busy);
         self.history.set_sensitive(!busy);
         self.stop.set_sensitive(busy);
     }
@@ -534,7 +622,30 @@ impl Chat {
             markdown::render(&view.buffer(), &turn.message.content);
         }
         group.append(&view);
+        if !turn.sources.is_empty() {
+            group.append(&source_list(&turn.sources));
+        }
         self.transcript.append(&group);
         view
     }
+}
+
+fn source_list(sources: &[SearchSource]) -> gtk::Box {
+    let list = column(0);
+    list.append(&label("SOURCES", "eyebrow"));
+    for (index, source) in sources.iter().enumerate() {
+        // The number stays in step with the [1], [2] citations in the reply.
+        let Some(url) = source.link() else { continue };
+        let site = url.host_str().unwrap_or_default();
+        let text = format!("[{}] {site} · {}", index + 1, source.title);
+        let link = gtk::LinkButton::with_label(url.as_str(), &text);
+        link.add_css_class("source");
+        link.set_halign(gtk::Align::Start);
+        if let Some(caption) = link.child().and_downcast::<gtk::Label>() {
+            caption.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            caption.set_xalign(0.0);
+        }
+        list.append(&link);
+    }
+    list
 }

@@ -16,6 +16,8 @@ use crate::model::Message;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Settings {
     pub endpoint: String,
+    #[serde(default = "default_search_endpoint")]
+    pub search_endpoint: String,
     pub model: String,
     pub context: u32,
     pub output: u32,
@@ -28,6 +30,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             endpoint: "http://127.0.0.1:11434/v1".to_owned(),
+            search_endpoint: default_search_endpoint(),
             model: "qwen4-35b-a3b".to_owned(),
             context: 32_768,
             output: 4_096,
@@ -39,6 +42,10 @@ impl Default for Settings {
             default_provider: None,
         }
     }
+}
+
+fn default_search_endpoint() -> String {
+    crate::search::DEFAULT_ENDPOINT.to_owned()
 }
 
 impl Settings {
@@ -74,6 +81,8 @@ pub enum Trigger {
 pub struct Turn {
     pub message: Message,
     pub note: Option<String>,
+    #[serde(default)]
+    pub sources: Vec<crate::search::SearchSource>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

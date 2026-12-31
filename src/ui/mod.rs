@@ -19,6 +19,7 @@ use tokio::runtime::Runtime;
 use crate::{
     APP_NAME,
     model::Model,
+    search::Search,
     store::{Data, Store},
 };
 
@@ -142,6 +143,10 @@ impl App {
         let data = self.data.borrow();
         let s = &data.settings;
         Model::new(&s.endpoint, s.model.clone(), s.context, s.output)
+    }
+
+    fn search(&self) -> Result<Search> {
+        Search::new(&self.data.borrow().settings.search_endpoint)
     }
 
     fn claim_model(&self) -> bool {

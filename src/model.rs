@@ -26,6 +26,27 @@ impl Message {
     }
 }
 
+pub fn loopback_endpoint(endpoint: &str) -> Result<Url> {
+    let mut endpoint = Url::parse(endpoint.trim()).context("Enter a valid service URL")?;
+    let local = match endpoint.host() {
+        Some(url::Host::Ipv4(address)) => address.is_loopback(),
+        Some(url::Host::Ipv6(address)) => address.is_loopback(),
+        _ => false,
+    };
+    ensure!(
+        local
+            && endpoint.scheme() == "http"
+            && endpoint.username().is_empty()
+            && endpoint.password().is_none()
+            && endpoint.query().is_none()
+            && endpoint.fragment().is_none(),
+        "Use an HTTP loopback IP address without credentials, a query, or a fragment"
+    );
+    let path = format!("{}/", endpoint.path().trim_end_matches('/'));
+    endpoint.set_path(&path);
+    Ok(endpoint)
+}
+
 #[derive(Clone)]
 pub struct Model {
     client: Client,
@@ -37,23 +58,8 @@ pub struct Model {
 
 impl Model {
     pub fn new(endpoint: &str, name: String, context: u32, output: u32) -> Result<Self> {
-        let mut endpoint = Url::parse(endpoint.trim()).context("Enter a valid local model URL")?;
-        let local = match endpoint.host() {
-            Some(url::Host::Ipv4(address)) => address.is_loopback(),
-            Some(url::Host::Ipv6(address)) => address.is_loopback(),
-            _ => false,
-        };
-        ensure!(
-            local
-                && endpoint.scheme() == "http"
-                && endpoint.username().is_empty()
-                && endpoint.password().is_none()
-                && endpoint.query().is_none()
-                && endpoint.fragment().is_none(),
-            "Use an HTTP loopback URL such as http://127.0.0.1:11434/v1"
-        );
-        let path = format!("{}/", endpoint.path().trim_end_matches('/'));
-        endpoint.set_path(&path);
+        let endpoint = loopback_endpoint(endpoint)
+            .context("Enter an HTTP loopback URL such as http://127.0.0.1:11434/v1")?;
         ensure!(!name.trim().is_empty(), "Enter the model ID");
         ensure!(
             output > 0 && output < context,

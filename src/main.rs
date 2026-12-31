@@ -1,6 +1,7 @@
 mod github;
 mod model;
 mod review;
+mod search;
 mod store;
 mod ui;
 

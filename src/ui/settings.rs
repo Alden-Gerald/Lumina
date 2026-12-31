@@ -7,6 +7,7 @@ use uuid::Uuid;
 use crate::{
     github,
     model::{Message, Model},
+    search::{self, Search},
     store::{Preset, Provider, Trigger},
 };
 
@@ -17,6 +18,7 @@ pub fn page(app: &Rc<App>) -> gtk::ScrolledWindow {
     body.add_css_class("content");
     body.append(&label("Settings", "title"));
     model_panel(app, &body);
+    search_panel(app, &body);
     providers_panel(app, &body);
     prompts_panel(app, &body);
     scroll(&body)
@@ -110,6 +112,69 @@ fn model_panel(app: &Rc<App>, body: &gtk::Box) {
                         Ok((model, tokens)) => listener.message(&format!(
                             "Connected to {model} · token counter returned {tokens}"
                         )),
+                        Err(error) => listener.error(&error),
+                    }
+                },
+            );
+        }
+    });
+    body.append(&panel);
+}
+
+fn search_panel(app: &Rc<App>, body: &gtk::Box) {
+    let panel = column(10);
+    panel.add_css_class("surface");
+    panel.append(&label("Web search", "subtitle"));
+    panel.append(&label(
+        "Chat searches the web only when you turn on Web search for a message. SearXNG on this PC passes the query to public search engines.",
+        "muted",
+    ));
+    let endpoint = entry(search::DEFAULT_ENDPOINT);
+    endpoint.set_text(&app.data.borrow().settings.search_endpoint);
+    field(&panel, "SearXNG URL", &endpoint);
+    let save = button("Save search settings", "primary");
+    let check = button("Test search", "secondary");
+    let controls = row(8);
+    controls.append(&save);
+    controls.append(&check);
+    panel.append(&controls);
+
+    save.connect_clicked({
+        let app = app.clone();
+        let endpoint = endpoint.clone();
+        move |_| {
+            let url = endpoint.text().trim().to_owned();
+            let result = Search::new(&url)
+                .and_then(|_| app.save(move |data| data.settings.search_endpoint = url));
+            match result {
+                Ok(()) => app.message("Search settings saved"),
+                Err(error) => app.error(&error),
+            }
+        }
+    });
+    check.connect_clicked({
+        let app = app.clone();
+        move |button| {
+            let search = match Search::new(&endpoint.text()) {
+                Ok(search) => search,
+                Err(error) => {
+                    app.error(&error);
+                    return;
+                }
+            };
+            app.message("Searching for Fedora Linux…");
+            button.set_sensitive(false);
+            let button = button.clone();
+            let listener = app.clone();
+            app.spawn(
+                async move { search.query("Fedora Linux").await },
+                move |reply| {
+                    button.set_sensitive(true);
+                    match reply {
+                        Ok(sources) if sources.is_empty() => listener
+                            .message("SearXNG answered, but its search engines returned nothing"),
+                        Ok(sources) => listener
+                            .message(&format!("SearXNG works · {} usable results", sources.len())),
                         Err(error) => listener.error(&error),
                     }
                 },

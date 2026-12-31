@@ -1,0 +1,18 @@
+[Unit]
+Description=SearXNG for local AI Agent
+
+[Container]
+ContainerName=local-ai-agent-searxng
+Image=docker.io/searxng/searxng:latest
+PublishPort=127.0.0.1:8080:8080
+Environment=SEARXNG_BASE_URL=http://127.0.0.1:8080/
+EnvironmentFile=%E/local-ai-agent/searxng.env
+Volume=%E/local-ai-agent/searxng/settings.yml:/etc/searxng/settings.yml:ro,Z
+
+[Service]
+Restart=on-failure
+RestartSec=5
+TimeoutStartSec=300
+
+[Install]
+WantedBy=default.target

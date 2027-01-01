@@ -1,162 +1,52 @@
-# Lumina
+# Relay
 
-Lumina is a private, local-first workspace for chatting, studying, and completing
-bounded coding tasks with models running on your own machine. It combines a calm
-web interface with guarded file edits, isolated command execution, visible checks,
-and explicit control over when a verified patch reaches your project.
+Relay is a Tauri desktop app with a Rust workflow engine and a React interface. Choose **Chat** for conversation and **Work** for project tasks.
 
-![Lumina chat workspace showing local model controls and file attachments](docs/assets/lumina-code-workspace.png)
+Chat keeps its own history and uses only the conversation and the files you attach. It accepts up to three UTF-8 text files per message, up to 48 KB each. Work offers an **Orchestrated** workflow with Plan, Work and Review models, or **Single model** for direct edits and repository checks. The single-model reasoning menu follows the selected model’s available levels. The Work sidebar contains run status, orchestration settings, Side Chat and a worktree terminal.
 
-## What it does
+## Run on this Fedora machine
 
-| Workspace | Highlights |
-| --- | --- |
-| **Chat** | Local conversations, structured answers, optional web search, source activity, and branching. |
-| **Code** | Task planning, precise file edits, isolated checks, model review, diff inspection, and guarded apply. |
-| **Files** | PDF, Office, text, spreadsheet, and image attachments with bounded local extraction. |
-| **Control** | Theme selection, model choice, queues, history, retention controls, backups, and recovery tools. |
+Run `./Launch-Relay` from this folder. Relay can find Ajax next to this folder or in the installed Relay directory. Set `RELAY_AJAX_DIR` to use another location. The launcher starts local servers as needed and stops the ones it started when the app closes. The model server can take a few seconds to load. Its log is in `state/ajax.log`.
 
-Lumina keeps inference and project work local by default. Web search is optional;
-when enabled, only the planned search query and bounded public-page requests leave
-the machine. The interface identifies search, file-reading, model, and validation
-activity instead of presenting hidden work as certainty.
+1. Leave **Auto-select project** selected to match the task to a Git repository. Relay searches your configured project directories or, when the list is empty, **Applications**, **Projects**, **projects**, and **src** under your home folder. Use **Browse for project folder…** to select a folder yourself or **Settings → Project directories** to set where Relay searches.
+2. Under **Repository access**, choose a repository and enter its test command. Tests run in a disposable copy of the checked-out files with no network. The copy uses tools already available in `/usr`. If the build needs additional inputs, prepare a dedicated directory with those inputs and set **Offline test dependencies** to its absolute path. The test command can read it at `/test-dependencies`. After fixing the settings, use the retry button in the task transcript.
+3. For GitHub publishing, use **Sign in with GitHub** or an existing GitHub CLI session. Enable publishing for each repository you want Relay to use and set the allowed actions for each role.
+4. Select or edit a preset, choose an **Access** mode, and submit a task. When project discovery is uncertain, choose or browse for a repository in chat.
 
-## Safety model
+Work chats appear under **No folder** until Relay knows their repository. Relay files them under the project automatically and shows the destination in a banner when work begins. Use **Move chat to…** to change the sidebar folder during or after the run.
 
-Coding tasks run in disposable Git workspaces. The model receives a constrained
-tool set and cannot directly apply changes to the source checkout. File edits use
-hash-checked replacements, commands run offline against read-only source, and the
-exact revision must pass validation before a local commit can be produced.
+After a run ends, choose the models for the next turn and send a follow-up from the same chat. Relay includes recent conversation context and continues in the existing worktree, starting from its current commit. Follow-ups run locally.
 
-Applying a result is a separate guarded step:
+**Ask for approval** is the default. Relay pauses before applying each valid proposed set of edits and before starting GitHub publishing. **Approve for me** sends the same requests to the configured Review model. **Full access** runs permitted repository actions without these approval prompts. The task summary shows the access selected for that run. New tasks and retries use the composer’s access selection. Repository permissions, worktree isolation, and the test sandbox apply in all three modes.
 
-1. Lumina verifies that the source files still match the task's starting state.
-2. It creates a backup of affected files.
-3. It copies only the checked result into the project.
+Relay opens a draft pull request for a new publishing run. In Orchestrated mode, passing checks and AI review can mark it ready for human review. In Single model mode, Relay opens the draft after repository checks pass. Failed build and test retries are counted separately from failed review retries. The app does not merge pull requests.
 
-This is defense in depth, not a promise that model output is correct. Supply a
-behavior check for important work and review visual changes before applying them.
-See [the architecture](docs/architecture.md) for the complete flow.
+## Providers
 
-## Requirements
+Open **Settings → Providers** to check the account used by your installed Codex, Claude Code, or Antigravity CLI. Relay uses T3 Code to discover signed-in models and send text requests. Sign-in opens the provider’s own flow. Relay reads Codex limits through its app-server. Antigravity runs `agy usage` in a sidebar tab, and Claude limits are available through `/usage` in Claude Code. Connecting an account here leaves the provider and billing choices in your orchestration presets unchanged. Use **Refresh** to look for account or catalog changes.
 
-- Python 3.11+
-- Git
-- Ollama-compatible local inference on `127.0.0.1:11435`
-- Bubblewrap for the offline command sandbox
-- A Vulkan-capable GPU setup matching the profiles in
-  [`local_coder/settings.py`](local_coder/settings.py)
+The Linux installer `./t3/install-backend` builds the versioned T3 Code backend into `~/.local/opt/relay/t3-code`. Set `RELAY_T3_BACKEND` to select a different installation. Relay starts a private loopback backend for each request. It supplies the selected CLI login, an empty workspace, and text input. Relay runs Work approvals, edits, tests, and publishing through its existing workflow.
 
-The checked-in profiles are tuned for the project's current Linux workstation
-and model inventory. Treat them as a reference configuration when adapting Lumina
-to different hardware.
+- **Local** uses llama.cpp at `127.0.0.1:18767` by default. Change the port with `RELAY_LOCAL_PORT`. The launcher starts the publisher’s Ajax 9B Q4 model and LoRA adapter with automatic Vulkan offloading. Models and executables were downloaded from the [Ajax model repository](https://huggingface.co/pewdsiepie/Ajax-9B-GGUF) and the [llama.cpp b13876 release](https://github.com/ggml-org/llama.cpp/releases/tag/b13876). Run `sha256sum -c models.sha256` inside the Ajax folder to check the weights.
+- **Project discovery** combines repository names and descriptions with an optional local MiniLM embedding server at `127.0.0.1:18768`. Set `RELAY_EMBEDDING_PORT` to change the port. The supplied weights are from [All-MiniLM-L6-v2-Embedding-GGUF](https://huggingface.co/second-state/All-MiniLM-L6-v2-Embedding-GGUF).
+- **Direct APIs** read `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `GEMINI_API_KEY` from the launcher environment. Use a model ID available to your account. Provider credentials are never saved in the chat history.
+- **Antigravity** uses the model catalog exposed by the signed-in Google account. The picker shows the available models and each model’s advertised reasoning levels.
+- **Claude Code** can run as a text provider on Linux with its tools disabled, a temporary home and an Anthropic API key. Rust handles all project edits, tests and publishing. Codex CLI and Gemini CLI currently use the configured fallback only. Relay stops the task if no compatible connection is available.
+- **GitHub** authorizes through `gh`. Relay enforces repository, role and action rules itself. GitHub-side restriction can also be applied with a repository-scoped credential supplied through `GH_TOKEN`. No custom GitHub App has been registered.
 
-## Run from source
+## Build and verify
 
-Replace `REPOSITORY_URL` with this repository's HTTPS clone URL.
+Install Node, pnpm, Rust and the [Tauri platform prerequisites](https://v2.tauri.app/start/prerequisites/). To build and launch on Linux, run these commands from the repository root.
 
-```bash
-git clone REPOSITORY_URL Lumina
-cd Lumina
-python -m venv .venv
-.venv/bin/pip install -e .
-.venv/bin/local-coder doctor
-.venv/bin/local-coder serve
+```sh
+pnpm install --frozen-lockfile
+pnpm desktop
+install -Dm755 src-tauri/target/release/relay linux/relay
+./Launch-Relay
 ```
 
-Open [http://127.0.0.1:8787](http://127.0.0.1:8787). Keep the dashboard and model
-services on loopback unless you have configured the repository's authenticated
-LAN gateway and firewall rules for your own network.
+The test sandbox uses Linux and bubblewrap. Other platforms need their own packaging and test isolation.
 
-## Use the CLI
+Run `pnpm build` to typecheck the frontend and build its assets. Run `cargo test --manifest-path src-tauri/Cargo.toml` to verify edit restrictions and the isolated test runner. After starting Ajax, run `cargo test --manifest-path src-tauri/Cargo.toml complete_task_with_ajax -- --ignored --nocapture` to exercise the complete local workflow in a disposable Git repository.
 
-Start one bounded task with a concrete outcome and, when possible, an independent
-check:
-
-```bash
-local-coder run "Add a compact battery indicator" \
-  --source /absolute/path/to/project \
-  --profile roadmap \
-  --acceptance "Show charging state without changing the bar layout" \
-  --check "node --test tests/battery-indicator.test.js"
-```
-
-Inspect and control saved runs:
-
-```bash
-local-coder list
-local-coder show RUN_ID
-local-coder diff RUN_ID
-local-coder cancel RUN_ID
-local-coder apply RUN_ID
-```
-
-Large changes should be split into several observable tasks. Commands run without
-network access, so install dependencies before starting a task and direct build
-artifacts to `/tmp` when a tool expects to write beside read-only source.
-
-## Models and resource limits
-
-Lumina includes profiles for a 7B roadmap builder, a 14B builder, a 30B MoE coding
-model, and an optional read-only helper. Chat, document reading, image reading,
-and coding share a bounded local inference budget and are scheduled to avoid
-unsafe overlap.
-
-The controller limits actions, elapsed time, changed files, changed lines, output
-tokens, and recovery attempts. Unavailable helpers are skipped; a failed check or
-conflicting source state stops the task with its work preserved.
-
-## Attachments and privacy
-
-Lumina can read selectable-text PDFs, DOCX, XLS/XLSX, PPTX, CSV, plain text,
-Markdown, JSON, logs, and still PNG/JPEG/WebP images. Parsing is bounded by file
-size, page/row limits, time, and memory. Documents with scanned text need OCR
-before upload, and embedded macros or programs are never executed.
-
-Conversations, task records, attachments, backups, and model data live outside
-the repository under `~/.local/share/local-coder`. Settings provides history,
-archive, retention, backup, preference-memory, and credential controls. Imported
-documents, ratings, memories, and datasets do **not** update model weights.
-
-## Integrations
-
-Two MCP interfaces are available:
-
-- `local-coder mcp` exposes low-level tools inside one disposable snapshot.
-- `local-coder handoff-mcp` accepts a complete bounded coding task and runs it
-  asynchronously through the normal planning, checking, and review gates.
-
-The optional OpenClaw Wayland integration is available in
-[`integrations/openclaw-wayland`](integrations/openclaw-wayland).
-
-## Development
-
-Run the test suite from an environment with the project dependencies installed:
-
-```bash
-.venv/bin/python -m unittest discover -s tests -v
-```
-
-Hardware qualification is separate from unit tests:
-
-```bash
-.venv/bin/python scripts/qualify-model.py --profile power
-```
-
-Useful references:
-
-- [Architecture](docs/architecture.md)
-
-## Project layout
-
-```text
-local_coder/                   controller, sandbox, chat, storage, and web UI
-local_coder/web/               browser interface and vendored front-end assets
-integrations/openclaw-wayland/ optional desktop-control integration
-scripts/                       setup, qualification, certificate, and GPU helpers
-services/                      example user-service units
-tests/                         unit and integration coverage
-```
-
-Lumina is evolving around one principle: local AI should remain inspectable,
-bounded, and under the user's control.
+The Linux executable, Ajax inference and the local Plan, Work and Review flow were verified on this machine. Live GitHub publishing and cloud credentials were not exercised.

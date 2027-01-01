@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+set -eu
+relay_dir="$(cd "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+ajax_dir="${RELAY_AJAX_DIR:-$relay_dir/../Ajax}"
+if [[ ! -x "$ajax_dir/start" && ! -v RELAY_AJAX_DIR ]]; then
+  ajax_dir="$HOME/.local/opt/relay/Ajax"
+fi
+webkit_dir="$relay_dir/linux"
+if [[ ! -d "$webkit_dir/webkit" ]]; then
+  webkit_dir="$HOME/.local/opt/relay/Relay/linux"
+fi
+app_state="$relay_dir/state"
+mkdir -p "$app_state"
+unset RELAY_HOST_XDG_DATA_HOME RELAY_HOST_XDG_CACHE_HOME RELAY_HOST_LD_LIBRARY_PATH RELAY_HOST_BROWSER
+if [[ -v XDG_DATA_HOME ]]; then export RELAY_HOST_XDG_DATA_HOME="$XDG_DATA_HOME"; fi
+if [[ -v XDG_CACHE_HOME ]]; then export RELAY_HOST_XDG_CACHE_HOME="$XDG_CACHE_HOME"; fi
+if [[ -v LD_LIBRARY_PATH ]]; then export RELAY_HOST_LD_LIBRARY_PATH="$LD_LIBRARY_PATH"; fi
+if [[ -v BROWSER ]]; then export RELAY_HOST_BROWSER="$BROWSER"; fi
+export RELAY_LAUNCH_ENV=1
+export XDG_DATA_HOME="$app_state/data"
+export XDG_CACHE_HOME="$app_state/cache"
+export WEBKIT_DISABLE_DMABUF_RENDERER=1
+models=()
+cleanup(){
+  for pid in "${models[@]}"; do kill "$pid" 2>/dev/null || true; done
+}
+trap cleanup EXIT
+if [[ -x "$ajax_dir/start" ]] && ! curl --connect-timeout 1 --silent "http://127.0.0.1:${RELAY_LOCAL_PORT:-18767}/health" >/dev/null; then
+  "$ajax_dir/start" chat >"$app_state/ajax.log" 2>&1 &
+  models+=("$!")
+fi
+if [[ -x "$ajax_dir/start" ]] && ! curl --connect-timeout 1 --silent "http://127.0.0.1:${RELAY_EMBEDDING_PORT:-18768}/health" >/dev/null; then
+  "$ajax_dir/start" embeddings >"$app_state/embeddings.log" 2>&1 &
+  models+=("$!")
+fi
+if [[ -x /usr/libexec/webkit2gtk-4.1/WebKitWebProcess ]]; then
+  "$relay_dir/linux/relay"
+else
+  export LD_LIBRARY_PATH="$webkit_dir/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+  bundle=()
+  if [[ -f "$webkit_dir/injected-bundle/libwebkit2gtkinjectedbundle.so" ]]; then
+    bundle=(--overlay-src /usr/lib64 --tmp-overlay /usr/lib64
+      --ro-bind "$webkit_dir/injected-bundle" /usr/lib64/webkit2gtk-4.1/injected-bundle)
+  fi
+  devices=()
+  if [[ -d /dev/dri ]]; then devices=(--dev-bind /dev/dri /dev/dri); fi
+  bwrap --bind / / --dev /dev "${devices[@]}" --overlay-src /usr/libexec --tmp-overlay /usr/libexec \
+    --ro-bind "$webkit_dir/webkit" /usr/libexec/webkit2gtk-4.1 \
+    "${bundle[@]}" --die-with-parent "$relay_dir/linux/relay"
+fi

@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ "$(uname -s)" != Linux || "$(uname -m)" != x86_64 ]]; then
+  printf '%s\n' 'This T3 Code installer targets Linux x86-64.' >&2
+  exit 1
+fi
+
+here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+destination="${RELAY_T3_BACKEND:-$HOME/.local/opt/relay/t3-code}"
+if [[ -e "$destination" || -L "$destination" ]]; then
+  printf 'Backend destination already exists: %s\n' "$destination" >&2
+  exit 1
+fi
+
+parent="$(dirname -- "$destination")"
+mkdir -p -- "$parent"
+stage="$(mktemp -d -- "$parent/.t3-build.XXXXXX")"
+trap 'rm -rf -- "$stage"' EXIT
+mkdir -- "$stage/source" "$stage/node" "$stage/pnpm"
+
+fetch() {
+  local url="$1" output="$2" digest="$3"
+  curl --fail --silent --show-error --location --retry 2 --max-time 180 "$url" -o "$output"
+  printf '%s  %s\n' "$digest" "$output" | sha256sum --check --status
+}
+
+version=0.1.18
+revision=54edf6af83e72fefa86c2977afdd762b9075101c
+fetch "https://codeload.github.com/pingdotgg/t3code/tar.gz/$revision" "$stage/source.tgz" \
+  915ef52299d9e83727f94eb292eba904a04f285bc705bd23a56189f351f8fdbf
+fetch https://registry.npmjs.org/node-linux-x64/-/node-linux-x64-26.15.1.tgz "$stage/node.tgz" \
+  0a2a8cf5423a174f6b6832fcfae65de4b15e2d332a35f1e79891205103406807
+fetch https://registry.npmjs.org/pnpm/-/pnpm-12.26.0.tgz "$stage/pnpm.tgz" \
+  4eff4ee4b144497f0df99d822e7aa0d3a546fd5880bad155a87365bc7617ed64
+
+for item in source node pnpm; do
+  tar --extract --gzip --no-same-owner --strip-components=1 --file="$stage/$item.tgz" --directory="$stage/$item"
+done
+install -m 0755 "$stage/node/bin/node" "$stage/source/relay-node"
+export PATH="$stage/node/bin:$PATH"
+
+(
+  cd -- "$stage/source"
+  patch --batch -p1 < "$here/relay-text.patch"
+  "$stage/pnpm/pnpm" install --frozen-lockfile --ignore-scripts --filter 't3...'
+  APP_VERSION="$version" "$stage/pnpm/pnpm" --filter t3 run build:bundle > "$stage/build.log" 2>&1 || {
+    tail -n 40 "$stage/build.log" >&2
+    exit 1
+  }
+  "$stage/source/relay-node" apps/server/dist/bin.mjs --version
+)
+
+mv -T --no-clobber -- "$stage/source" "$destination"
+if [[ -d "$stage/source" ]]; then
+  printf 'Backend destination appeared during the build: %s\n' "$destination" >&2
+  exit 1
+fi
+printf 'Installed T3 Code %s for Relay at %s\n' "$version" "$destination"

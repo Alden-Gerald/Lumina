@@ -1,0 +1,245 @@
+--- a/apps/server/src/provider/Drivers/AntigravityDriver.ts
++++ b/apps/server/src/provider/Drivers/AntigravityDriver.ts
+@@ -451,6 +451,23 @@
+       ),
+     );
+     const profileDirectory = directories.profile;
++    if (process.env.RELAY_T3_DRIVER === DRIVER) {
++      // Relay supplies only its CLI login in a private home. ACP uses its own profile.
++      const acpHome = path.join(profileDirectory, "antigravity-acp");
++      const tokenFile = "antigravity-oauth-token";
++      const source = path.join(userHome, ".gemini", "antigravity-cli", tokenFile);
++      yield* Effect.gen(function* () {
++        yield* fileSystem.makeDirectory(acpHome, { recursive: true, mode: 0o700 });
++        if (yield* fileSystem.exists(source)) {
++          const target = path.join(acpHome, tokenFile);
++          yield* fileSystem.copyFile(source, target);
++          yield* fileSystem.chmod(target, 0o600);
++        }
++      }).pipe(Effect.mapError((cause) => new ProviderDriverError({
++        driver: DRIVER, instanceId, detail: "Could not prepare the Relay Antigravity login.", cause,
++      })));
++    }
++
+     // Only a session reports whether agy offers Auto, so keep the last answer across restarts.
+     const runtimeModesPath = path.join(profileDirectory, "t3-runtime-modes.json");
+     const rememberedRuntimeModes = yield* fileSystem.readFileString(runtimeModesPath).pipe(
+--- a/apps/server/src/provider/antigravityAuthSupport.ts
++++ b/apps/server/src/provider/antigravityAuthSupport.ts
+@@ -43,6 +43,7 @@
+ const decodeBrowserHelperUrl = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.String));
+ const ProfileSettingsFile = Schema.Struct({
+   auth: Schema.Struct({ type: Schema.String }),
++  permissions: Schema.optional(Schema.Struct({ deny: Schema.Array(Schema.String) })),
+   gcp: Schema.optional(
+     Schema.Struct({
+       project: Schema.optional(Schema.String),
+@@ -152,6 +153,11 @@
+   };
+   return `${encodeProfileSettings({
+     auth: { type: auth.authMethod },
++    ...(process.env.RELAY_T3_DRIVER === "antigravity"
++      ? { permissions: { deny: [
++          "command(*)", "read_file(*)", "write_file(*)", "read_url(*)", "execute_url(*)", "mcp(*)",
++        ] } }
++      : {}),
+     ...(Object.keys(gcp).length > 0 ? { gcp } : {}),
+   })}\n`;
+ }
+--- /dev/null
++++ b/apps/server/src/relay/RelayTextHttp.ts
+@@ -0,0 +1,91 @@
++import { timingSafeEqual } from "node:crypto";
++import { ModelSelection } from "@t3tools/contracts/modelSelection";
++import { defaultInstanceIdForDriver } from "@t3tools/contracts/providerInstance";
++import * as Effect from "effect/Effect";
++import * as Schema from "effect/Schema";
++import * as HttpRouter from "effect/http/HttpRouter";
++import * as HttpServerRequest from "effect/http/HttpServerRequest";
++import * as HttpServerResponse from "effect/http/HttpServerResponse";
++import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
++import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
++
++const driver = process.env.RELAY_T3_DRIVER;
++const token = process.env.RELAY_T3_TOKEN;
++delete process.env.RELAY_T3_TOKEN;
++
++const supported = driver === "antigravity" || driver === "codex" || driver === "claudeAgent";
++const instanceId = supported ? defaultInstanceIdForDriver(driver) : undefined;
++const auth = token?.length === 64 ? Buffer.from("Bearer " + token) : undefined;
++const json = (body: unknown, status = 200) =>
++  HttpServerResponse.jsonUnsafe(body, { status, headers: { "cache-control": "no-store" } });
++const failure = (error: string, status: number) => json({ error }, status);
++
++function authorized(request: HttpServerRequest.HttpServerRequest) {
++  const provided = Buffer.from(request.headers.authorization ?? "");
++  return auth !== undefined && provided.length === auth.length && timingSafeEqual(provided, auth);
++}
++
++const status = HttpRouter.add("GET", "/api/relay/v1/status", Effect.gen(function* () {
++  const request = yield* HttpServerRequest.HttpServerRequest;
++  return instanceId && authorized(request) ? json({ version: 1 }) : failure("Unavailable", 404);
++}));
++
++const catalog = HttpRouter.add("GET", "/api/relay/v1/catalog", Effect.gen(function* () {
++  const request = yield* HttpServerRequest.HttpServerRequest;
++  if (!instanceId || !authorized(request)) return failure("Unavailable", 404);
++  const registry = yield* ProviderRegistry.ProviderRegistry;
++  const instances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
++  const before = (yield* registry.refreshInstance(instanceId)).find((row) => row.instanceId === instanceId);
++  const instance = yield* instances.getInstance(instanceId);
++  if (instance?.refreshModels && before?.installed && before.auth.status !== "unauthenticated") {
++    const refreshed = yield* instance.refreshModels().pipe(Effect.result);
++    if (refreshed._tag === "Failure") return failure("Could not refresh models from the signed-in provider.", 503);
++  }
++  const provider = instance ? yield* instance.snapshot.getSnapshot : before;
++  if (!provider) return failure("Provider instance unavailable.", 503);
++  return json({
++    installed: provider.installed,
++    status: provider.status,
++    auth: provider.auth.status,
++    enabled: provider.enabled,
++    models: provider.models.filter((model) => model.supportsTextGeneration !== false),
++  });
++}));
++
++const ReplyRequest = Schema.Struct({
++  selection: ModelSelection,
++  prompt: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(480_000)),
++});
++
++const reply = HttpRouter.add("POST", "/api/relay/v1/reply", Effect.gen(function* () {
++  const request = yield* HttpServerRequest.HttpServerRequest;
++  if (!instanceId || !authorized(request)) return failure("Unavailable", 404);
++  const size = Number(request.headers["content-length"]);
++  if (!Number.isFinite(size) || size <= 0 || size > 1_000_000) return failure("Invalid reply request size.", 413);
++  const decoded = yield* request.json.pipe(
++    Effect.flatMap(Schema.decodeUnknownEffect(ReplyRequest)),
++    Effect.result,
++  );
++  if (decoded._tag === "Failure" || decoded.success.selection.instanceId !== instanceId) {
++    return failure("Invalid model or prompt.", 400);
++  }
++  const { selection, prompt } = decoded.success;
++  const instances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
++  const instance = yield* instances.getInstance(instanceId);
++  const generate = instance?.textGeneration.generateRelayReply;
++  if (!instance?.enabled || !generate) return failure("Text-only provider unavailable.", 503);
++  const answer = yield* generate({ cwd: "/work", modelSelection: selection, prompt }).pipe(Effect.result);
++  if (answer._tag === "Failure") {
++    const detail = answer.failure.detail;
++    if (detail.includes("tool") || detail.includes("permission")) {
++      return failure("The provider requested an action outside a Relay text session.", 502);
++    }
++    if (/sign.in|authenticat|log.in/i.test(detail)) {
++      return failure("The provider needs a fresh sign-in in Relay Settings.", 401);
++    }
++    return failure("The selected model did not complete the text-only request. Refresh the provider catalog and try again.", 502);
++  }
++  return json(answer.success);
++}));
++
++export const routes = [status, catalog, reply] as const;
+--- a/apps/server/src/server.ts
++++ b/apps/server/src/server.ts
+@@ -152,6 +152,7 @@
+ import * as Keybindings from "./keybindings.ts";
+ import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
+ import * as ServerOwnership from "./serverOwnership.ts";
++import * as RelayTextHttp from "./relay/RelayTextHttp.ts";
+ import * as AgentAwarenessRelay from "./relay/AgentAwarenessRelay.ts";
+ import { hasCloudPublicConfig } from "./cloud/publicConfig.ts";
+ import * as ServerSettings from "./serverSettings.ts";
+@@ -1034,6 +1035,7 @@
+ );
+ 
+ const layerMakeRoutes = Layer.mergeAll(
++  ...RelayTextHttp.routes,
+   Layer.mergeAll(
+     HttpApiBuilder.layer(EnvironmentHttpApi).pipe(
+       Layer.provide(AuthHttp.layer),
+--- a/apps/server/src/textGeneration/ClaudeTextGeneration.ts
++++ b/apps/server/src/textGeneration/ClaudeTextGeneration.ts
+@@ -360,6 +360,9 @@
+                 CLAUDE_INVESTIGATION_DENIED,
+               ]
+             : ["--tools", ""]),
++          ...(operation === "generateRelayReply"
++            ? ["--disallowedTools", "*", "--setting-sources", ""]
++            : []),
+           ...(investigate ? ["--setting-sources", ""] : []),
+           "--disable-slash-commands",
+           ...(noSessionPersistence ? [NO_SESSION_PERSISTENCE] : []),
+--- a/apps/server/src/textGeneration/CodexTextGeneration.ts
++++ b/apps/server/src/textGeneration/CodexTextGeneration.ts
+@@ -76,6 +76,7 @@
+   generateBranchName: "branch_name",
+   generateReviewGuide: "review_guide",
+   generateTranscriptionPostProcessing: "transcription_post_processing",
++  generateRelayReply: "api",
+ } as const satisfies Record<TextGenerationOperations.Operation, string>;
+ // Without it `codex exec` tags these threads "user", like a user's own chat. Codex 0.150 added it.
+ const codexThreadSourceArgs = (
+@@ -365,6 +366,9 @@
+           ...execLaunchArgs,
+           // A user's MCP server could act on the text-generation prompt.
+           ...CODEX_NO_PLUGIN_ARGS,
++          ...(operation === "generateRelayReply"
++            ? ["--disable", "shell_tool", "--disable", "unified_exec", "--no-subagents"]
++            : []),
+           ...(mcpServersOff && launchArgsSetMcpTable ? ["--config", mcpServersOff] : []),
+           // After launch args, so a launch arg's enabled=true cannot turn a server back on.
+           ...codexMcpServerOffFlags(enabledMcpServers),
+--- a/packages/provider-core/src/server/lazyAdapter.ts
++++ b/packages/provider-core/src/server/lazyAdapter.ts
+@@ -207,6 +207,14 @@
+       );
+ 
+     return {
++      generateRelayReply: (input) =>
++        Effect.flatMap(resolve("generateRelayReply"), (service) =>
++          service.generateRelayReply?.(input) ??
++          Effect.fail(new TextGenerationError({
++            operation: "generateRelayReply",
++            detail: "Text-only reply generation is unavailable for this provider.",
++          })),
++        ),
+       generateTranscriptionPostProcessing: (input) =>
+         Effect.flatMap(resolve("generateTranscriptionPostProcessing"), (service) =>
+           service.generateTranscriptionPostProcessing(input),
+--- a/packages/provider-core/src/server/textGeneration.ts
++++ b/packages/provider-core/src/server/textGeneration.ts
+@@ -122,6 +122,9 @@
+ }
+ 
+ export interface ProviderTextGeneration {
++  readonly generateRelayReply?: (
++    input: TranscriptionPostProcessingInput,
++  ) => Effect.Effect<{ text: string }, TextGenerationError>;
+   readonly generateTranscriptionPostProcessing: (
+     input: TranscriptionPostProcessingInput,
+   ) => Effect.Effect<TranscriptionPostProcessingResult, TextGenerationError>;
+--- a/packages/provider-core/src/server/textGenerationOperations.ts
++++ b/packages/provider-core/src/server/textGenerationOperations.ts
+@@ -247,7 +247,21 @@
+     });
+   });
+ 
++  const generateRelayReply: NonNullable<ProviderTextGeneration["generateRelayReply"]> = (input) =>
++    run({
++      operation: "generateRelayReply",
++      cwd: input.cwd,
++      modelSelection: input.modelSelection,
++      outputSchema: Schema.Struct({ text: Schema.String }),
++      prompt: [
++        'Reply to the request below. Return a JSON object with one string field named "text".',
++        'Use only the supplied input. Do not call tools, read files, or run commands.',
++        input.prompt,
++      ].join("\n\n"),
++    });
++
+   return {
++    generateRelayReply,
+     generateCommitMessage,
+     generatePrContent,
+     generateBranchName,

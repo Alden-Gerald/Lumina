@@ -1,8 +1,9 @@
-.venv/
 node_modules/
-__pycache__/
-*.pyc
-.pytest_cache/
 dist/
-*.egg-info/
-integrations/openclaw-wayland/wayland-input
+state/
+/src-tauri/target/
+/src-tauri/gen/schemas/
+/linux/relay
+.env
+.env.*
+*.log
